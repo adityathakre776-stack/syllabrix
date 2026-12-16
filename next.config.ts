@@ -1,9 +1,6 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
   turbopack: {
     rules: {
       "*.css": {
@@ -11,6 +8,15 @@ const nextConfig: NextConfig = {
         as: "*.css",
       },
     },
+  },
+  serverExternalPackages: ["pdfjs-dist", "tesseract.js", "mammoth", "nodemailer", "jspdf"],
+  images: {
+    remotePatterns: [
+      {
+        protocol: "https",
+        hostname: "*.supabase.co",
+      },
+    ],
   },
 };
 
