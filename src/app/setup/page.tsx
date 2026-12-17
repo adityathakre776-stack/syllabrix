@@ -17,12 +17,16 @@ export default function SetupAdminPage() {
   const [status, setStatus] = useState<{
     loading: boolean;
     setupRequired: boolean;
+    supabaseConfigured: boolean;
     secretKeyConfigured: boolean;
+    isVercel: boolean;
     requiresBootstrapSecret: boolean;
   }>({
     loading: true,
     setupRequired: true,
+    supabaseConfigured: true,
     secretKeyConfigured: true,
+    isVercel: false,
     requiresBootstrapSecret: false,
   });
 
@@ -36,13 +40,15 @@ export default function SetupAdminPage() {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    fetch("/api/auth/setup")
+    fetch("/api/auth/setup", { cache: "no-store" })
       .then((r) => r.json())
       .then((d) =>
         setStatus({
           loading: false,
           setupRequired: Boolean(d.setupRequired),
+          supabaseConfigured: Boolean(d.supabaseConfigured),
           secretKeyConfigured: Boolean(d.secretKeyConfigured),
+          isVercel: Boolean(d.isVercel),
           requiresBootstrapSecret: Boolean(d.requiresBootstrapSecret),
         })
       )
@@ -50,7 +56,9 @@ export default function SetupAdminPage() {
         setStatus({
           loading: false,
           setupRequired: true,
+          supabaseConfigured: false,
           secretKeyConfigured: false,
+          isVercel: false,
           requiresBootstrapSecret: false,
         })
       );
@@ -65,9 +73,9 @@ export default function SetupAdminPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        toast.error(data.error || "Admin bootstrap failed.");
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        toast.error(data?.error || `Admin bootstrap failed (HTTP ${res.status}).`);
         return;
       }
       toast.success("Administrator account created! Sign in to launch your dashboard.");
@@ -111,17 +119,27 @@ export default function SetupAdminPage() {
                 </Button>
               </div>
             ) : !status.secretKeyConfigured ? (
-              <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+              <div className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
                 <div className="flex items-center gap-2 font-semibold">
                   <AlertTriangle className="size-4 shrink-0" />
-                  <span>SUPABASE_SECRET_KEY Required</span>
+                  <span>Server Environment Variables Required</span>
                 </div>
-                <p className="mt-2 text-xs leading-relaxed">
-                  To provision accounts securely on the server, add{" "}
-                  <code className="font-mono font-semibold">SUPABASE_SECRET_KEY</code> (from
-                  Supabase Dashboard → Settings → API Keys) to <code className="font-mono">.env.local</code>{" "}
-                  and restart the Next.js server.
+                <p className="text-xs leading-relaxed">
+                  {status.isVercel
+                    ? "Your Vercel deployment is missing server environment variables (.env.local is intentionally excluded from Git). Add these inside Vercel Dashboard -> Project Settings -> Environment Variables, then click Redeploy:"
+                    : "To provision accounts securely on the server, add these variables from Supabase Dashboard -> Settings -> API Keys to .env.local (or Vercel -> Project Settings -> Environment Variables) and restart/redeploy:"}
                 </p>
+                <ul className="space-y-1 rounded-lg bg-background/70 p-2.5 font-mono text-[11px] text-foreground">
+                  <li>
+                    {status.supabaseConfigured ? "OK  " : "MISS"} NEXT_PUBLIC_SUPABASE_URL
+                  </li>
+                  <li>
+                    {status.supabaseConfigured ? "OK  " : "MISS"} NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+                  </li>
+                  <li>
+                    {status.secretKeyConfigured ? "OK  " : "MISS"} SUPABASE_SECRET_KEY
+                  </li>
+                </ul>
               </div>
             ) : (
               <form onSubmit={handleSubmit} className="space-y-4">

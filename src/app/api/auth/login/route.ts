@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, hasPublicSupabaseEnv } from "@/lib/supabase/server";
 import { createAdminClient, hasAdminSecretKey } from "@/lib/supabase/admin";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { logAuditEvent } from "@/lib/audit";
@@ -31,13 +31,25 @@ export async function POST(request: Request) {
     );
   }
 
+  if (!hasPublicSupabaseEnv()) {
+    const isVercel = process.env.VERCEL === "1" || Boolean(process.env.VERCEL_URL);
+    return NextResponse.json(
+      {
+        error: isVercel
+          ? "Supabase environment variables are missing on Vercel. Add NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, and SUPABASE_SECRET_KEY in Vercel -> Project Settings -> Environment Variables, then Redeploy."
+          : "Missing NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY in .env.local.",
+      },
+      { status: 503 }
+    );
+  }
+
   let emailToSignIn = parsed.data.identifier;
   if (!emailToSignIn.includes("@")) {
     if (!hasAdminSecretKey()) {
       return NextResponse.json(
         {
           error:
-            "Username login requires SUPABASE_SECRET_KEY on the server. Please sign in with your email address.",
+            "Username/ID lookup requires SUPABASE_SECRET_KEY on the server. Add it in Vercel -> Project Settings -> Environment Variables, or sign in with your email address.",
         },
         { status: 400 }
       );
@@ -63,75 +75,87 @@ export async function POST(request: Request) {
     emailToSignIn = prof.email;
   }
 
-  const supabase = await createClient();
-  const { data: signInData, error: signInError } =
-    await supabase.auth.signInWithPassword({
-      email: emailToSignIn.toLowerCase(),
-      password: parsed.data.password,
-    });
+  try {
+    const supabase = await createClient();
+    const { data: signInData, error: signInError } =
+      await supabase.auth.signInWithPassword({
+        email: emailToSignIn.toLowerCase(),
+        password: parsed.data.password,
+      });
 
-  if (signInError || !signInData.user) {
-    return NextResponse.json(
-      { error: "Invalid credentials. Check your email/username and password." },
-      { status: 401 }
-    );
-  }
+    if (signInError || !signInData.user) {
+      return NextResponse.json(
+        { error: "Invalid credentials. Check your email/username and password." },
+        { status: 401 }
+      );
+    }
 
-  const db = hasAdminSecretKey() ? createAdminClient() : supabase;
-  const { data: profile } = await db
-    .from("profiles")
-    .select("id, role, is_active, must_change_password")
-    .eq("id", signInData.user.id)
-    .single();
+    const db = hasAdminSecretKey() ? createAdminClient() : supabase;
+    const { data: profile } = await db
+      .from("profiles")
+      .select("id, role, is_active, must_change_password")
+      .eq("id", signInData.user.id)
+      .single();
 
-  if (!profile || !profile.is_active) {
-    await supabase.auth.signOut();
-    return NextResponse.json(
-      { error: "Your account is inactive. Please contact your administrator." },
-      { status: 403 }
-    );
-  }
-
-  if (profile.role === "student") {
-    const { data: stu } = await db
-      .from("students")
-      .select("is_active, deleted_at")
-      .eq("user_id", profile.id)
-      .maybeSingle();
-    if (!stu || !stu.is_active || stu.deleted_at) {
+    if (!profile || !profile.is_active) {
       await supabase.auth.signOut();
       return NextResponse.json(
-        { error: "Student account is deactivated or archived." },
+        { error: "Your account is inactive. Please contact your administrator." },
         { status: 403 }
       );
     }
+
+    if (profile.role === "student") {
+      const { data: stu } = await db
+        .from("students")
+        .select("is_active, deleted_at")
+        .eq("user_id", profile.id)
+        .maybeSingle();
+      if (!stu || !stu.is_active || stu.deleted_at) {
+        await supabase.auth.signOut();
+        return NextResponse.json(
+          { error: "Student account is deactivated or archived." },
+          { status: 403 }
+        );
+      }
+    }
+
+    if (hasAdminSecretKey()) {
+      await createAdminClient()
+        .from("profiles")
+        .update({ last_login_at: new Date().toISOString() })
+        .eq("id", profile.id);
+    }
+
+    await logAuditEvent({
+      actorUserId: profile.id,
+      actorRole: profile.role,
+      action: "auth.login",
+      entityType: "profile",
+      entityId: profile.id,
+    });
+
+    const redirectTo = profile.must_change_password
+      ? "/change-password"
+      : profile.role === "admin"
+        ? "/admin/dashboard"
+        : "/student/dashboard";
+
+    return NextResponse.json({
+      ok: true,
+      role: profile.role,
+      mustChangePassword: profile.must_change_password,
+      redirectTo,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      {
+        error:
+          err instanceof Error
+            ? `Authentication service error: ${err.message}`
+            : "Authentication service error.",
+      },
+      { status: 500 }
+    );
   }
-
-  if (hasAdminSecretKey()) {
-    await createAdminClient()
-      .from("profiles")
-      .update({ last_login_at: new Date().toISOString() })
-      .eq("id", profile.id);
-  }
-
-  await logAuditEvent({
-    actorUserId: profile.id,
-    actorRole: profile.role,
-    action: "auth.login",
-    entityType: "profile",
-    entityId: profile.id,
-  });
-
-  const redirectTo = profile.must_change_password
-    ? "/change-password"
-    : profile.role === "admin"
-      ? "/admin/dashboard"
-      : "/student/dashboard";
-
-  return NextResponse.json({
-    ok: true,
-    role: profile.role,
-    mustChangePassword: profile.must_change_password,
-    redirectTo,
-  });
 }

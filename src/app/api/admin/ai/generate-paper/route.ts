@@ -5,6 +5,14 @@ import { createAdminClient, hasAdminSecretKey } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { generateWithAi, getAiProviderStatus } from "@/lib/ai/provider";
 import { preprocessImageForVision } from "@/lib/ai/image-preprocess";
+import {
+  type CompilerTestCaseSpec,
+  type StudioLanguage,
+  inferStudioLanguage,
+  normalizeCompilerLanguage,
+  parseCodingTestCases,
+  resolveCourseCompilerLanguage,
+} from "@/lib/compiler/languages";
 import { logAuditEvent } from "@/lib/audit";
 
 const generateRequestSchema = z
@@ -59,6 +67,11 @@ export interface GeneratedQuestionDraft {
   correctAnswer: string;
   explanation: string;
   topicHint?: string;
+  codeLanguage?: StudioLanguage;
+  codeSnippet?: string;
+  sampleStdin?: string;
+  expectedOutput?: string;
+  testCases?: CompilerTestCaseSpec[];
   reviewStatus: "pending" | "approved" | "rejected";
 }
 
@@ -147,6 +160,13 @@ export async function POST(request: Request) {
   const d = parsed.data;
   const db = hasAdminSecretKey() ? createAdminClient() : await createClient();
   const providerStatus = getAiProviderStatus();
+
+  const { data: courseRow } = await db
+    .from("courses")
+    .select("code, title")
+    .eq("id", d.courseId)
+    .maybeSingle();
+  const courseCompilerLang = resolveCourseCompilerLanguage(courseRow);
 
   // Resolve or auto-create a default Subject so Course-only generation works seamlessly
   let resolvedSubjectId = d.subjectId?.trim() || "";
@@ -257,6 +277,7 @@ export async function POST(request: Request) {
   const systemPrompt = `You are an expert academic assessment architect and high-precision OCR Vision extractor.
 Analyze the source material or attached high-resolution image and produce a JSON object with a single key "questions" containing an array of questions.
 Target Output Purpose: ${d.outputMode.toUpperCase()} — ${modeContext}
+${courseCompilerLang ? `Course Compiler Lock: ${courseRow?.code || ""} (${courseRow?.title || ""}) -> set "codeLanguage": "${courseCompilerLang}" on ALL coding questions.` : ""}
 Strictly follow these rules:
 - Output valid JSON ONLY: { "questions": [ ... ] }
 - Each item must have:
@@ -269,6 +290,11 @@ Strictly follow these rules:
   "options": array of { "optionLabel": "A"|"B"|"C"|"D", "optionText": string, "isCorrect": boolean } (4 options for mcq/multi_select, 2 for true_false, [] for coding/descriptive/sql/fill_blank)
   "correctAnswer": string (${d.includeAnswerKey ? "provide accurate verified solution or code/answer" : "leave empty string"})
   "explanation": string (${d.includeExplanations ? "concise step-by-step rationale or logic" : "leave empty string"})
+  - FOR "coding" OR "sql" QUESTIONS ALSO INCLUDE:
+    "codeLanguage": "${courseCompilerLang || "c"}" (one of "c" | "cpp" | "python" | "javascript" | "java" | "sql")
+    "sampleStdin": concrete sample stdin input string matching the problem (or "" if no user input is required, e.g. fixed pattern printing)
+    "expectedOutput": exact expected stdout program output corresponding to sampleStdin
+    "testCases": array of 1-2 { "name": "Sample 1", "stdin": string, "expectedOutput": string } items so the student compiler can verify outputs live!
 ${verbatimRules}`;
 
   const aiResult = await generateWithAi({
@@ -307,25 +333,66 @@ ${verbatimRules}`;
         : stripped;
     const parsedObj = JSON.parse(cleanJson) as { questions?: Array<Record<string, unknown>> };
     const rawList = Array.isArray(parsedObj) ? parsedObj : parsedObj.questions || [];
-    parsedQuestions = rawList.map((q, idx) => ({
-      tempId: `ai-${Date.now()}-${idx}`,
-      questionType: (q.questionType as GeneratedQuestionDraft["questionType"]) || "mcq",
-      difficulty: (q.difficulty as GeneratedQuestionDraft["difficulty"]) || "medium",
-      questionText: String(q.questionText || "").trim(),
-      marks: Number(q.marks) > 0 ? Number(q.marks) : 1,
-      negativeMarks: Number(q.negativeMarks) >= 0 ? Number(q.negativeMarks) : 0,
-      options: Array.isArray(q.options)
-        ? q.options.map((o: Record<string, unknown>, oIdx: number) => ({
-            optionLabel: String(o.optionLabel || String.fromCharCode(65 + oIdx)),
-            optionText: String(o.optionText || ""),
-            isCorrect: Boolean(o.isCorrect),
-          }))
-        : [],
-      correctAnswer: String(q.correctAnswer || ""),
-      explanation: String(q.explanation || ""),
-      topicHint: q.topicHint ? String(q.topicHint) : undefined,
-      reviewStatus: "pending",
-    }));
+    parsedQuestions = rawList.map((q, idx) => {
+      const qType = (q.questionType as GeneratedQuestionDraft["questionType"]) || "mcq";
+      const qText = String(q.questionText || "").trim();
+      const rawLang = typeof q.codeLanguage === "string" ? q.codeLanguage : null;
+      const isCodeOrSql = qType === "coding" || qType === "sql";
+      const resolvedLang: StudioLanguage | undefined = isCodeOrSql
+        ? qType === "sql"
+          ? "sql"
+          : courseCompilerLang ||
+            normalizeCompilerLanguage(rawLang) ||
+            inferStudioLanguage(qText, "c")
+        : undefined;
+
+      const parsedCases = parseCodingTestCases(q.testCases);
+      const sampleStdin =
+        q.sampleStdin !== undefined
+          ? String(q.sampleStdin ?? "")
+          : parsedCases[0]?.stdin ?? "";
+      const expectedOutput =
+        q.expectedOutput !== undefined
+          ? String(q.expectedOutput ?? "")
+          : parsedCases[0]?.expectedOutput ?? "";
+
+      const finalCases: CompilerTestCaseSpec[] | undefined = isCodeOrSql
+        ? parsedCases.length > 0
+          ? parsedCases
+          : sampleStdin || expectedOutput
+            ? [{ name: "Sample 1", stdin: sampleStdin, expectedOutput }]
+            : []
+        : undefined;
+
+      return {
+        tempId: `ai-${Date.now()}-${idx}`,
+        questionType: qType,
+        difficulty: (q.difficulty as GeneratedQuestionDraft["difficulty"]) || "medium",
+        questionText: qText,
+        marks: Number(q.marks) > 0 ? Number(q.marks) : 1,
+        negativeMarks: Number(q.negativeMarks) >= 0 ? Number(q.negativeMarks) : 0,
+        options: Array.isArray(q.options)
+          ? q.options.map((o: Record<string, unknown>, oIdx: number) => ({
+              optionLabel: String(o.optionLabel || String.fromCharCode(65 + oIdx)),
+              optionText: String(o.optionText || ""),
+              isCorrect: Boolean(o.isCorrect),
+            }))
+          : [],
+        correctAnswer: String(q.correctAnswer || ""),
+        explanation: String(q.explanation || ""),
+        topicHint: q.topicHint ? String(q.topicHint) : undefined,
+        ...(isCodeOrSql
+          ? {
+              codeLanguage: resolvedLang,
+              codeSnippet: typeof q.codeSnippet === "string" ? q.codeSnippet : undefined,
+              sampleStdin,
+              expectedOutput,
+              testCases: finalCases,
+            }
+          : {}),
+        reviewStatus: "pending",
+      };
+    });
   } catch {
     return NextResponse.json(
       { error: "AI returned malformed JSON. Please retry with cleaner source text." },

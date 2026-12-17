@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { BookOpen, Layers, UserCheck } from "lucide-react";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, hasPublicSupabaseEnv } from "@/lib/supabase/server";
 import { SiteHeader } from "@/components/public/site-header";
 import { SiteFooter } from "@/components/public/site-footer";
 import { Badge } from "@/components/ui/badge";
@@ -10,18 +10,37 @@ import { EmptyState } from "@/components/ui/empty-state";
 
 export const dynamic = "force-dynamic";
 
-export default async function PublicCoursesPage() {
-  const supabase = await createClient();
+interface PublicCourseItem {
+  id: string;
+  code: string;
+  title: string;
+  description: string | null;
+  thumbnail_url: string | null;
+  instructor_name: string | null;
+  branch: string | null;
+  semester: string | null;
+  subjects: Array<{ id: string }> | null;
+}
 
-  const { data: courses } = await supabase
-    .from("courses")
-    .select(
-      "id, code, title, description, thumbnail_url, instructor_name, branch, semester, subjects(id)"
-    )
-    .eq("is_published", true)
-    .eq("visibility", "public")
-    .is("deleted_at", null)
-    .order("created_at", { ascending: false });
+export default async function PublicCoursesPage() {
+  let courses: PublicCourseItem[] | null = [];
+  if (hasPublicSupabaseEnv()) {
+    try {
+      const supabase = await createClient();
+      const { data } = await supabase
+        .from("courses")
+        .select(
+          "id, code, title, description, thumbnail_url, instructor_name, branch, semester, subjects(id)"
+        )
+        .eq("is_published", true)
+        .eq("visibility", "public")
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false });
+      courses = (data as unknown as PublicCourseItem[]) ?? [];
+    } catch {
+      courses = [];
+    }
+  }
 
   return (
     <div className="flex min-h-screen flex-col">

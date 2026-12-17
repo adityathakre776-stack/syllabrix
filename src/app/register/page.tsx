@@ -68,9 +68,14 @@ export default function RegisterPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        toast.error(data.error || "Registration failed.");
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        toast.error(
+          data?.error ||
+            (res.status >= 500
+              ? "Server configuration error. Add Supabase environment variables in Vercel Project Settings -> Environment Variables."
+              : "Registration failed.")
+        );
         setLoading(false);
         return;
       }

@@ -125,9 +125,14 @@ export function AnimatedLampLogin() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ identifier, password }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        toast.error(data.error || "Sign in failed.");
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        toast.error(
+          data?.error ||
+            (res.status >= 500
+              ? "Server configuration error. Verify NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, and SUPABASE_SECRET_KEY in Vercel Environment Variables."
+              : `Sign in failed (HTTP ${res.status}).`)
+        );
         setLoading(false);
         return;
       }

@@ -18,6 +18,11 @@ import {
   CodeCompilerStudio,
   inferStudioLanguage,
 } from "@/components/compiler/code-compiler-studio";
+import {
+  type CompilerTestCaseSpec,
+  type StudioLanguage,
+  getDefaultStarterCode,
+} from "@/lib/compiler/languages";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -42,6 +47,8 @@ interface ExamQuestion {
   imageUrl: string | null;
   codeSnippet: string | null;
   codeLanguage: string | null;
+  lockedLanguage?: StudioLanguage | null;
+  sampleTestCases?: CompilerTestCaseSpec[];
   marks: number;
   negativeMarks: number;
   options: Array<{ id: string; label: string; text: string; imageUrl: string | null }>;
@@ -53,6 +60,30 @@ interface AnswerState {
   isMarkedForReview: boolean;
 }
 
+const inflightExamStarts = new Map<
+  string,
+  Promise<{ status: number; ok: boolean; data: Record<string, unknown> }>
+>();
+
+function startExamOnce(examId: string) {
+  const existing = inflightExamStarts.get(examId);
+  if (existing) return existing;
+
+  const req = fetch(`/api/student/examinations/${examId}/start`, {
+    method: "POST",
+  })
+    .then(async (res) => {
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      return { status: res.status, ok: res.ok, data };
+    })
+    .finally(() => {
+      inflightExamStarts.delete(examId);
+    });
+
+  inflightExamStarts.set(examId, req);
+  return req;
+}
+
 export default function TakeExaminationPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
@@ -62,6 +93,7 @@ export default function TakeExaminationPage() {
   const [attempt, setAttempt] = useState<{
     id: string;
     title: string;
+    courseCompilerLanguage?: StudioLanguage | null;
     instructions: string | null;
     expiresAt: string;
     totalMarks: number;
@@ -77,14 +109,35 @@ export default function TakeExaminationPage() {
   const autoSubmittedRef = useRef(false);
 
   useEffect(() => {
+    let cancelled = false;
     async function initExam() {
       setLoading(true);
       try {
-        const res = await fetch(`/api/student/examinations/${params.id}/start`, {
-          method: "POST",
-        });
-        const data = await res.json();
-        if (!res.ok) {
+        const result = await startExamOnce(params.id);
+        if (cancelled) return;
+
+        const data = result.data as {
+          error?: string;
+          expiredAttemptId?: string;
+          attempt?: {
+            id: string;
+            title: string;
+            courseCompilerLanguage?: StudioLanguage | null;
+            instructions: string | null;
+            expiresAt: string;
+            serverNow: string;
+            totalMarks: number;
+          };
+          questions?: ExamQuestion[];
+          savedAnswers?: Array<{
+            question_id: string;
+            selected_option_ids: string[] | null;
+            answer_text: string | null;
+            is_marked_for_review: boolean;
+          }>;
+        };
+
+        if (!result.ok || !data.attempt) {
           if (data.expiredAttemptId) {
             await fetch(
               `/api/student/examinations/attempt/${data.expiredAttemptId}/submit`,
@@ -101,24 +154,31 @@ export default function TakeExaminationPage() {
           return;
         }
 
+        const qList = data.questions ?? [];
         setAttempt(data.attempt);
-        setQuestions(data.questions ?? []);
+        setQuestions(qList);
 
         const initialMap: Record<string, AnswerState> = {};
-        (data.savedAnswers ?? []).forEach(
-          (sa: {
-            question_id: string;
-            selected_option_ids: string[] | null;
-            answer_text: string | null;
-            is_marked_for_review: boolean;
-          }) => {
-            initialMap[sa.question_id] = {
-              selectedOptionIds: sa.selected_option_ids ?? [],
-              answerText: sa.answer_text ?? "",
-              isMarkedForReview: sa.is_marked_for_review ?? false,
+        (data.savedAnswers ?? []).forEach((sa) => {
+          initialMap[sa.question_id] = {
+            selectedOptionIds: sa.selected_option_ids ?? [],
+            answerText: sa.answer_text ?? "",
+            isMarkedForReview: sa.is_marked_for_review ?? false,
+          };
+        });
+        for (const q of qList) {
+          if (!initialMap[q.id] && (q.questionType === "coding" || q.questionType === "sql")) {
+            const lang =
+              q.lockedLanguage ||
+              data.attempt.courseCompilerLanguage ||
+              inferStudioLanguage(q.codeLanguage || q.questionText, q.questionType === "sql" ? "sql" : "c");
+            initialMap[q.id] = {
+              selectedOptionIds: [],
+              answerText: q.codeSnippet || getDefaultStarterCode(lang),
+              isMarkedForReview: false,
             };
           }
-        );
+        }
         setAnswers(initialMap);
 
         const serverOffset =
@@ -131,10 +191,13 @@ export default function TakeExaminationPage() {
         );
         setSecondsLeft(remaining);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
     initExam();
+    return () => {
+      cancelled = true;
+    };
   }, [params.id, router]);
 
   const submitAttempt = useCallback(
@@ -436,6 +499,26 @@ export default function TakeExaminationPage() {
               />
             ) : currentQuestion.questionType === "coding" || currentQuestion.questionType === "sql" ? (
               <div className="space-y-3">
+                {currentQuestion.sampleTestCases && currentQuestion.sampleTestCases.length > 0 ? (
+                  <div className="grid gap-2.5 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3 text-xs sm:grid-cols-2 dark:border-indigo-500/20 dark:bg-indigo-950/20">
+                    <div>
+                      <p className="mb-1 font-semibold text-indigo-800 dark:text-indigo-200">
+                        Sample Input (stdin)
+                      </p>
+                      <pre className="overflow-x-auto rounded-lg border border-border/60 bg-background p-2 font-mono text-[11px]">
+                        {currentQuestion.sampleTestCases[0].stdin || "(no stdin input required)"}
+                      </pre>
+                    </div>
+                    <div>
+                      <p className="mb-1 font-semibold text-emerald-700 dark:text-emerald-300">
+                        Expected Output (stdout)
+                      </p>
+                      <pre className="overflow-x-auto rounded-lg border border-border/60 bg-background p-2 font-mono text-[11px]">
+                        {currentQuestion.sampleTestCases[0].expectedOutput || "(free output)"}
+                      </pre>
+                    </div>
+                  </div>
+                ) : null}
                 <CodeCompilerStudio
                   key={currentQuestion.id}
                   compact
@@ -447,11 +530,18 @@ export default function TakeExaminationPage() {
                     currentQuestion.codeLanguage || currentQuestion.questionText,
                     currentQuestion.questionType === "sql" ? "sql" : "c"
                   )}
+                  lockedLanguage={
+                    currentQuestion.lockedLanguage ||
+                    attempt.courseCompilerLanguage ||
+                    (currentQuestion.questionType === "sql" ? "sql" : null)
+                  }
+                  initialStdin={currentQuestion.sampleTestCases?.[0]?.stdin ?? ""}
+                  initialTestCases={currentQuestion.sampleTestCases}
                   allowAiDebug={false}
                 />
                 <p className="text-[11px] text-muted-foreground">
-                  Your code is automatically saved as your exam answer every second. Use{" "}
-                  <strong>Compile &amp; Run</strong> and <strong>Debug</strong> to test with custom stdin before proceeding.
+                  Your code is automatically saved as your exam answer. Click{" "}
+                  <strong>Compile &amp; Run</strong> or <strong>Check Tests</strong> to validate your output in real time.
                 </p>
               </div>
             ) : (
@@ -481,7 +571,11 @@ export default function TakeExaminationPage() {
                     {scratchCompilerOpen ? (
                       <CodeCompilerStudio
                         compact
-                        initialLanguage={inferStudioLanguage(currentQuestion.questionText, "c")}
+                        initialLanguage={
+                          attempt.courseCompilerLanguage ||
+                          inferStudioLanguage(currentQuestion.questionText, "c")
+                        }
+                        lockedLanguage={attempt.courseCompilerLanguage || null}
                         allowAiDebug={false}
                         useCodeLabel="Copy Tested Code to Answer"
                         onUseCode={(testedCode) => {

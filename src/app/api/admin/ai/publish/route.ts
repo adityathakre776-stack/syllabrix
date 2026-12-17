@@ -5,12 +5,23 @@ import { getApiAuthContext } from "@/lib/auth/session";
 import { createAdminClient, hasAdminSecretKey } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { createBulkNotifications } from "@/lib/notifications";
+import {
+  inferStudioLanguage,
+  normalizeCompilerLanguage,
+  resolveCourseCompilerLanguage,
+} from "@/lib/compiler/languages";
 import { logAuditEvent } from "@/lib/audit";
 
 const optionSchema = z.object({
   optionLabel: z.string().trim().min(1).max(10),
   optionText: z.string().trim().min(1),
   isCorrect: z.boolean().default(false),
+});
+
+const testCaseDraftSchema = z.object({
+  name: z.string().max(80).default("Sample 1"),
+  stdin: z.string().max(4000).default(""),
+  expectedOutput: z.string().max(4000).default(""),
 });
 
 const questionDraftSchema = z.object({
@@ -32,6 +43,11 @@ const questionDraftSchema = z.object({
   options: z.array(optionSchema).default([]),
   correctAnswer: z.string().default(""),
   explanation: z.string().default(""),
+  codeLanguage: z.string().max(30).optional().nullable(),
+  codeSnippet: z.string().max(15000).optional().nullable(),
+  sampleStdin: z.string().max(4000).optional().nullable(),
+  expectedOutput: z.string().max(4000).optional().nullable(),
+  testCases: z.array(testCaseDraftSchema).max(5).optional(),
 });
 
 const publishSchema = z.object({
@@ -63,6 +79,13 @@ export async function POST(request: Request) {
 
   const d = parsed.data;
   const db = hasAdminSecretKey() ? createAdminClient() : await createClient();
+
+  const { data: courseRow } = await db
+    .from("courses")
+    .select("code, title")
+    .eq("id", d.courseId)
+    .maybeSingle();
+  const courseCompilerLang = resolveCourseCompilerLanguage(courseRow);
 
   // Resolve or auto-create subject cleanly if Admin only picked Course
   let resolvedSubjectId = d.subjectId?.trim() || "";
@@ -105,6 +128,29 @@ export async function POST(request: Request) {
 
   for (const q of d.questions) {
     totalMarks += Number(q.marks || 1);
+    const isCodeOrSql = q.questionType === "coding" || q.questionType === "sql";
+    const resolvedLang = isCodeOrSql
+      ? q.questionType === "sql"
+        ? "sql"
+        : courseCompilerLang ||
+          normalizeCompilerLanguage(q.codeLanguage) ||
+          inferStudioLanguage(q.questionText, "c")
+      : null;
+
+    const testCasesPayload = isCodeOrSql
+      ? q.testCases && q.testCases.length > 0
+        ? q.testCases
+        : q.sampleStdin || q.expectedOutput
+          ? [
+              {
+                name: "Sample 1",
+                stdin: q.sampleStdin ?? "",
+                expectedOutput: q.expectedOutput ?? "",
+              },
+            ]
+          : []
+      : [];
+
     const { data: qRow, error: qErr } = await db
       .from("questions")
       .insert({
@@ -113,6 +159,9 @@ export async function POST(request: Request) {
         question_type: q.questionType,
         difficulty: q.difficulty,
         question_text: q.questionText,
+        code_language: resolvedLang,
+        code_snippet: q.codeSnippet || null,
+        accepted_answers: testCasesPayload,
         marks: q.marks,
         negative_marks: q.negativeMarks,
         correct_answer: q.correctAnswer || null,

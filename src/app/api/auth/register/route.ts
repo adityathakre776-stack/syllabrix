@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, hasPublicSupabaseEnv } from "@/lib/supabase/server";
 import {
   createAdminClient,
   createEphemeralPublicClient,
@@ -29,7 +29,16 @@ const registerSchema = z.object({
 });
 
 export async function GET() {
-  const supabase = await createClient();
+  if (!hasPublicSupabaseEnv()) {
+    return NextResponse.json({
+      registrationEnabled: true,
+      courses: [],
+      configMissing: true,
+    });
+  }
+
+  try {
+    const supabase = await createClient();
   const db = hasAdminSecretKey() ? createAdminClient() : supabase;
 
   const [{ data: regSetting }, { data: courses }] = await Promise.all([
@@ -51,13 +60,30 @@ export async function GET() {
       ? true
       : regSetting.value === true || regSetting.value === "true";
 
-  return NextResponse.json({
-    registrationEnabled,
-    courses: courses ?? [],
-  });
+    return NextResponse.json({
+      registrationEnabled,
+      courses: courses ?? [],
+    });
+  } catch {
+    return NextResponse.json({
+      registrationEnabled: true,
+      courses: [],
+    });
+  }
 }
 
 export async function POST(request: Request) {
+  if (!hasPublicSupabaseEnv()) {
+    const isVercel = process.env.VERCEL === "1" || Boolean(process.env.VERCEL_URL);
+    return NextResponse.json(
+      {
+        error: isVercel
+          ? "Supabase environment variables are not configured on Vercel yet. Add NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, and SUPABASE_SECRET_KEY in Vercel -> Project Settings -> Environment Variables and redeploy."
+          : "Missing Supabase credentials in .env.local.",
+      },
+      { status: 503 }
+    );
+  }
   const hdrs = await headers();
   const ip = hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   const rl = checkRateLimit(`register:${ip}`, 8, 15 * 60_000);

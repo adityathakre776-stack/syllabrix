@@ -15,6 +15,11 @@ import {
   Upload,
 } from "lucide-react";
 import { formatDate } from "@/lib/utils";
+import {
+  normalizeCompilerLanguage,
+  parseCodingTestCases,
+  resolveCourseCompilerLanguage,
+} from "@/lib/compiler/languages";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -67,6 +72,7 @@ interface QuestionRow {
   marks: number;
   negative_marks: number;
   correct_answer: string | null;
+  accepted_answers?: unknown;
   explanation: string | null;
   reference_material: string | null;
   source: string;
@@ -125,7 +131,9 @@ export default function AdminQuestionBankPage() {
     questionText: "",
     imageUrl: "",
     codeSnippet: "",
-    codeLanguage: "python",
+    codeLanguage: "c",
+    sampleStdin: "",
+    expectedOutput: "",
     marks: 1,
     negativeMarks: 0,
     correctAnswer: "",
@@ -219,6 +227,8 @@ export default function AdminQuestionBankPage() {
     setEditingId(null);
     const defaultCourse = courses[0]?.id || "";
     const defaultSub = subjects.find((s) => s.course_id === defaultCourse)?.id || subjects[0]?.id || "";
+    const inferredCourseLang =
+      resolveCourseCompilerLanguage(courses.find((c) => c.id === defaultCourse)) || "c";
     setForm({
       courseId: defaultCourse,
       subjectId: defaultSub,
@@ -228,7 +238,9 @@ export default function AdminQuestionBankPage() {
       questionText: "",
       imageUrl: "",
       codeSnippet: "",
-      codeLanguage: "python",
+      codeLanguage: inferredCourseLang,
+      sampleStdin: "",
+      expectedOutput: "",
       marks: 1,
       negativeMarks: 0,
       correctAnswer: "",
@@ -242,6 +254,8 @@ export default function AdminQuestionBankPage() {
 
   function openEdit(row: QuestionRow) {
     setEditingId(row.id);
+    const parsedCases = parseCodingTestCases(row.accepted_answers);
+    const courseLang = resolveCourseCompilerLanguage(row.courses);
     setForm({
       courseId: row.course_id,
       subjectId: row.subject_id,
@@ -251,7 +265,9 @@ export default function AdminQuestionBankPage() {
       questionText: row.question_text,
       imageUrl: row.image_url || "",
       codeSnippet: row.code_snippet || "",
-      codeLanguage: row.code_language || "python",
+      codeLanguage: normalizeCompilerLanguage(row.code_language) || courseLang || "c",
+      sampleStdin: parsedCases[0]?.stdin || "",
+      expectedOutput: parsedCases[0]?.expectedOutput || "",
       marks: Number(row.marks),
       negativeMarks: Number(row.negative_marks),
       correctAnswer: row.correct_answer || "",
@@ -300,12 +316,26 @@ export default function AdminQuestionBankPage() {
           : options.filter((o) => o.optionText.trim().length > 0)
         : [];
 
+      const isCodeOrSql = form.questionType === "coding" || form.questionType === "sql";
+      const acceptedAnswersPayload =
+        isCodeOrSql && (form.sampleStdin.trim() || form.expectedOutput.trim())
+          ? [
+              {
+                name: "Sample 1",
+                stdin: form.sampleStdin,
+                expectedOutput: form.expectedOutput,
+              },
+            ]
+          : undefined;
+
       const res = await fetch("/api/admin/questions", {
         method: editingId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...(editingId ? { id: editingId } : {}),
           ...form,
+          codeLanguage: form.questionType === "sql" ? "sql" : form.codeLanguage,
+          ...(acceptedAnswersPayload ? { acceptedAnswers: acceptedAnswersPayload } : {}),
           chapterId: form.chapterId || null,
           marks: Number(form.marks),
           negativeMarks: Number(form.negativeMarks),
@@ -642,7 +672,14 @@ export default function AdminQuestionBankPage() {
                   value={form.courseId}
                   onValueChange={(v) => {
                     const firstSub = subjects.find((s) => s.course_id === v)?.id || "";
-                    setForm({ ...form, courseId: v, subjectId: firstSub, chapterId: "" });
+                    const crsLang = resolveCourseCompilerLanguage(courses.find((c) => c.id === v));
+                    setForm({
+                      ...form,
+                      courseId: v,
+                      subjectId: firstSub,
+                      chapterId: "",
+                      ...(crsLang ? { codeLanguage: crsLang } : {}),
+                    });
                   }}
                 >
                   <SelectTrigger><SelectValue /></SelectTrigger>
@@ -752,23 +789,56 @@ export default function AdminQuestionBankPage() {
             </div>
 
             {(form.questionType === "coding" || form.questionType === "sql") && (
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="space-y-1.5">
-                  <Label>Language</Label>
-                  <Input
-                    value={form.codeLanguage}
-                    onChange={(e) => setForm({ ...form, codeLanguage: e.target.value })}
-                    placeholder="sql / python / java"
-                  />
+              <div className="space-y-3 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3 dark:border-indigo-500/20 dark:bg-indigo-950/20">
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label>Compiler Language</Label>
+                    <Select
+                      value={form.questionType === "sql" ? "sql" : form.codeLanguage}
+                      onValueChange={(v) => setForm({ ...form, codeLanguage: v })}
+                    >
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="c">C (GCC 13.2)</SelectItem>
+                        <SelectItem value="cpp">C++ (G++ 20)</SelectItem>
+                        <SelectItem value="python">Python 3</SelectItem>
+                        <SelectItem value="javascript">JavaScript (Node)</SelectItem>
+                        <SelectItem value="java">Java 22</SelectItem>
+                        <SelectItem value="sql">SQL (SQLite)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label>Starter Code / Schema Snippet</Label>
+                    <Textarea
+                      rows={3}
+                      className="font-mono text-xs"
+                      value={form.codeSnippet}
+                      onChange={(e) => setForm({ ...form, codeSnippet: e.target.value })}
+                    />
+                  </div>
                 </div>
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label>Starter Code / Schema Snippet</Label>
-                  <Textarea
-                    rows={3}
-                    className="font-mono text-xs"
-                    value={form.codeSnippet}
-                    onChange={(e) => setForm({ ...form, codeSnippet: e.target.value })}
-                  />
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label>Sample Input (stdin)</Label>
+                    <Textarea
+                      rows={2}
+                      className="font-mono text-xs"
+                      value={form.sampleStdin}
+                      onChange={(e) => setForm({ ...form, sampleStdin: e.target.value })}
+                      placeholder="Sample stdin for student compiler..."
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Expected Output (stdout)</Label>
+                    <Textarea
+                      rows={2}
+                      className="font-mono text-xs"
+                      value={form.expectedOutput}
+                      onChange={(e) => setForm({ ...form, expectedOutput: e.target.value })}
+                      placeholder="Expected output for Check Tests..."
+                    />
+                  </div>
                 </div>
               </div>
             )}

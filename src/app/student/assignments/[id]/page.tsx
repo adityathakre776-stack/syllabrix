@@ -10,6 +10,7 @@ import {
   CodeCompilerStudio,
   inferStudioLanguage,
 } from "@/components/compiler/code-compiler-studio";
+import { resolveCourseCompilerLanguage } from "@/lib/compiler/languages";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -202,10 +203,11 @@ export default function StudentAssignmentDetailPage() {
           <CardContent>
             <CodeCompilerStudio
               compact
-              initialLanguage={inferStudioLanguage(
-                `${assignment.title} ${assignment.instructions || ""}`,
-                "c"
-              )}
+              initialLanguage={
+                resolveCourseCompilerLanguage(assignment.courses) ||
+                inferStudioLanguage(`${assignment.title} ${assignment.instructions || ""}`, "c")
+              }
+              lockedLanguage={resolveCourseCompilerLanguage(assignment.courses)}
               allowAiDebug={true}
               useCodeLabel="Paste into Assignment Answer"
               onUseCode={(testedCode) => {

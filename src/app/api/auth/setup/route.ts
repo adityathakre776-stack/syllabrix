@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createAdminClient, hasAdminSecretKey } from "@/lib/supabase/admin";
+import { hasPublicSupabaseEnv } from "@/lib/supabase/server";
 import { logAuditEvent } from "@/lib/audit";
 
 const setupSchema = z.object({
@@ -12,32 +13,51 @@ const setupSchema = z.object({
 });
 
 export async function GET() {
+  const isVercel = process.env.VERCEL === "1" || Boolean(process.env.VERCEL_URL);
+  const publicEnvOk = hasPublicSupabaseEnv();
+
   if (!hasAdminSecretKey()) {
     return NextResponse.json({
       setupRequired: true,
+      supabaseConfigured: publicEnvOk,
       secretKeyConfigured: false,
+      isVercel,
       requiresBootstrapSecret: Boolean(process.env.ADMIN_BOOTSTRAP_SECRET),
     });
   }
 
-  const admin = createAdminClient();
-  const { count } = await admin
-    .from("admin_users")
-    .select("id", { count: "exact", head: true });
+  try {
+    const admin = createAdminClient();
+    const { count } = await admin
+      .from("admin_users")
+      .select("id", { count: "exact", head: true });
 
-  return NextResponse.json({
-    setupRequired: (count ?? 0) === 0,
-    secretKeyConfigured: true,
-    requiresBootstrapSecret: Boolean(process.env.ADMIN_BOOTSTRAP_SECRET),
-  });
+    return NextResponse.json({
+      setupRequired: (count ?? 0) === 0,
+      supabaseConfigured: publicEnvOk,
+      secretKeyConfigured: true,
+      isVercel,
+      requiresBootstrapSecret: Boolean(process.env.ADMIN_BOOTSTRAP_SECRET),
+    });
+  } catch {
+    return NextResponse.json({
+      setupRequired: true,
+      supabaseConfigured: publicEnvOk,
+      secretKeyConfigured: false,
+      isVercel,
+      requiresBootstrapSecret: Boolean(process.env.ADMIN_BOOTSTRAP_SECRET),
+    });
+  }
 }
 
 export async function POST(request: Request) {
+  const isVercel = process.env.VERCEL === "1" || Boolean(process.env.VERCEL_URL);
   if (!hasAdminSecretKey()) {
     return NextResponse.json(
       {
-        error:
-          "SUPABASE_SECRET_KEY is not configured in .env.local. Add it from Supabase Dashboard -> Settings -> API Keys and restart the server.",
+        error: isVercel
+          ? "SUPABASE_SECRET_KEY (and NEXT_PUBLIC_SUPABASE_URL) must be added in Vercel -> Project Settings -> Environment Variables, then click Redeploy."
+          : "SUPABASE_SECRET_KEY is not configured in .env.local. Add it from Supabase Dashboard -> Settings -> API Keys and restart the server.",
       },
       { status: 503 }
     );

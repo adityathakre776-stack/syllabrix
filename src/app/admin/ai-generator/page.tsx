@@ -68,6 +68,11 @@ interface DraftQuestion {
   options: Array<{ optionLabel: string; optionText: string; isCorrect: boolean }>;
   correctAnswer: string;
   explanation: string;
+  codeLanguage?: string;
+  codeSnippet?: string;
+  sampleStdin?: string;
+  expectedOutput?: string;
+  testCases?: Array<{ name: string; stdin: string; expectedOutput: string }>;
   reviewStatus: "pending" | "approved" | "rejected";
 }
 
@@ -870,6 +875,52 @@ export default function AdminAiGeneratorPage() {
                       onChange={(e) => updateDraft(d.tempId, { explanation: e.target.value })}
                       placeholder="Answer explanation..."
                     />
+
+                    {(d.questionType === "coding" || d.questionType === "sql") && (
+                      <div className="grid gap-2 rounded-lg border border-indigo-200/70 bg-indigo-50/40 p-2.5 sm:grid-cols-3 dark:border-indigo-500/20 dark:bg-indigo-950/20">
+                        <div className="space-y-1">
+                          <Label className="text-[11px] font-semibold">Compiler Language</Label>
+                          <Select
+                            value={d.codeLanguage || (d.questionType === "sql" ? "sql" : "c")}
+                            onValueChange={(v) => updateDraft(d.tempId, { codeLanguage: v })}
+                          >
+                            <SelectTrigger className="h-8 text-xs bg-background">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="c">C (GCC 13.2)</SelectItem>
+                              <SelectItem value="cpp">C++ (G++ 20)</SelectItem>
+                              <SelectItem value="python">Python 3</SelectItem>
+                              <SelectItem value="javascript">JavaScript (Node)</SelectItem>
+                              <SelectItem value="java">Java 22</SelectItem>
+                              <SelectItem value="sql">SQL (SQLite)</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px] font-semibold">Sample Stdin</Label>
+                          <Textarea
+                            rows={2}
+                            className="font-mono text-[11px] bg-background"
+                            value={d.sampleStdin ?? ""}
+                            onChange={(e) => updateDraft(d.tempId, { sampleStdin: e.target.value })}
+                            placeholder="e.g. 10 20 30 40 50"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px] font-semibold">Expected Output</Label>
+                          <Textarea
+                            rows={2}
+                            className="font-mono text-[11px] bg-background"
+                            value={d.expectedOutput ?? ""}
+                            onChange={(e) =>
+                              updateDraft(d.tempId, { expectedOutput: e.target.value })
+                            }
+                            placeholder="Expected stdout..."
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ))
               )}

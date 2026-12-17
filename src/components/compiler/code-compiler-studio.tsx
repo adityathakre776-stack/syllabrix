@@ -12,6 +12,7 @@ import {
   Clock,
   Copy,
   Loader2,
+  Lock,
   Play,
   Plus,
   RotateCcw,
@@ -20,6 +21,11 @@ import {
   XCircle,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  type CompilerTestCaseSpec,
+  type StudioLanguage,
+  inferStudioLanguage,
+} from "@/lib/compiler/languages";
 import { RichAiResponse } from "@/components/ai/rich-ai-response";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,7 +39,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 
-export type StudioLanguage = "c" | "cpp" | "python" | "javascript" | "java" | "sql";
+export { type StudioLanguage, inferStudioLanguage };
 
 interface DiagnosticItem {
   line: number | null;
@@ -149,28 +155,15 @@ SELECT name, score FROM students WHERE score >= 85 ORDER BY score DESC;`,
   },
 };
 
-export function inferStudioLanguage(hint?: string | null, fallback: StudioLanguage = "c"): StudioLanguage {
-  const lower = (hint || "").toLowerCase();
-  if (lower.includes("sql")) return "sql";
-  if (lower.includes("c++") || lower.includes("cpp") || lower.includes("std::") || lower.includes("iostream")) {
-    return "cpp";
-  }
-  if (lower.includes("python") || lower.includes("def ")) return "python";
-  if (lower.includes("javascript") || lower.includes("node") || lower.includes("console.log")) {
-    return "javascript";
-  }
-  if (lower.includes("java")) return "java";
-  if (/\bc\b|#include\s*<stdio/.test(lower)) return "c";
-  return fallback;
-}
-
 interface CodeCompilerStudioProps {
   value?: string;
   onChange?: (nextCode: string) => void;
   initialCode?: string;
   initialLanguage?: StudioLanguage;
+  lockedLanguage?: StudioLanguage | null;
   initialStdin?: string;
   initialExpectedOutput?: string;
+  initialTestCases?: CompilerTestCaseSpec[];
   allowAiDebug?: boolean;
   onUseCode?: (code: string, language: StudioLanguage) => void;
   useCodeLabel?: string;
@@ -182,32 +175,49 @@ export function CodeCompilerStudio({
   onChange,
   initialCode,
   initialLanguage = "c",
+  lockedLanguage = null,
   initialStdin = "",
   initialExpectedOutput,
+  initialTestCases,
   allowAiDebug = true,
   onUseCode,
   useCodeLabel = "Insert Tested Code",
   compact = false,
 }: CodeCompilerStudioProps) {
-  const [language, setLanguage] = useState<StudioLanguage>(initialLanguage);
+  const effectiveDefaultLang = lockedLanguage || initialLanguage;
+  const [selectedLang, setSelectedLang] = useState<StudioLanguage>(effectiveDefaultLang);
+  const language: StudioLanguage = lockedLanguage || selectedLang;
+  const setLanguage = setSelectedLang;
+
   const [internalCode, setInternalCode] = useState<string>(
-    initialCode !== undefined ? initialCode : LANGUAGE_META[initialLanguage].template
+    initialCode !== undefined ? initialCode : LANGUAGE_META[effectiveDefaultLang].template
   );
-  const [stdinText, setStdinText] = useState<string>(initialStdin);
+  const [stdinText, setStdinText] = useState<string>(
+    initialStdin || initialTestCases?.[0]?.stdin || ""
+  );
   const [activeTab, setActiveTab] = useState<"output" | "stdin" | "tests" | "debug">("output");
 
-  const [testCases, setTestCases] = useState<TestCaseInput[]>(() =>
-    initialExpectedOutput
-      ? [
-          {
-            id: "tc-1",
-            name: "Sample Case 1",
-            stdin: initialStdin,
-            expectedOutput: initialExpectedOutput,
-          },
-        ]
-      : []
-  );
+  const [testCases, setTestCases] = useState<TestCaseInput[]>(() => {
+    if (initialTestCases && initialTestCases.length > 0) {
+      return initialTestCases.map((tc, i) => ({
+        id: `tc-init-${i}`,
+        name: tc.name || `Case ${i + 1}`,
+        stdin: tc.stdin ?? "",
+        expectedOutput: tc.expectedOutput ?? "",
+      }));
+    }
+    if (initialExpectedOutput) {
+      return [
+        {
+          id: "tc-1",
+          name: "Sample Case 1",
+          stdin: initialStdin,
+          expectedOutput: initialExpectedOutput,
+        },
+      ];
+    }
+    return [];
+  });
 
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<ExecuteResponse | null>(null);
@@ -380,21 +390,28 @@ export function CodeCompilerStudio({
             <Terminal className="size-4" />
             <span className="hidden sm:inline">Live Compiler</span>
           </div>
-          <Select
-            value={language}
-            onValueChange={(v) => handleLanguageSwitch(v as StudioLanguage)}
-          >
-            <SelectTrigger className="h-8 w-44 border-slate-700 bg-slate-950 text-xs text-slate-100">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {(Object.keys(LANGUAGE_META) as StudioLanguage[]).map((key) => (
-                <SelectItem key={key} value={key}>
-                  {LANGUAGE_META[key].label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {lockedLanguage ? (
+            <div className="flex h-8 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 text-xs font-semibold text-amber-200">
+              <Lock className="size-3 text-amber-400" />
+              <span>{LANGUAGE_META[lockedLanguage].label} Only</span>
+            </div>
+          ) : (
+            <Select
+              value={language}
+              onValueChange={(v) => handleLanguageSwitch(v as StudioLanguage)}
+            >
+              <SelectTrigger className="h-8 w-44 border-slate-700 bg-slate-950 text-xs text-slate-100">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {(Object.keys(LANGUAGE_META) as StudioLanguage[]).map((key) => (
+                  <SelectItem key={key} value={key}>
+                    {LANGUAGE_META[key].label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           <span className="hidden rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-400 md:inline">
             Ctrl + Enter to Run
           </span>
@@ -447,6 +464,19 @@ export function CodeCompilerStudio({
               <Copy className="size-3.5" />
             )}
           </Button>
+
+          {testCases.length > 0 ? (
+            <Button
+              type="button"
+              size="sm"
+              disabled={running}
+              onClick={() => runCompilation(true)}
+              className="h-8 border border-cyan-500/40 bg-cyan-600/20 text-xs font-semibold text-cyan-200 hover:bg-cyan-600/35"
+            >
+              <CheckCircle2 className="size-3.5" />
+              Check Tests ({testCases.length})
+            </Button>
+          ) : null}
 
           <Button
             type="button"

@@ -2,15 +2,24 @@ import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 
 export function getSupabaseUrl(): string {
-  return process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
+  return (
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    process.env.SUPABASE_URL ||
+    ""
+  ).trim();
 }
 
 export function getSupabasePublishableKey(): string {
   return (
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
     ""
-  );
+  ).trim();
+}
+
+export function hasPublicSupabaseEnv(): boolean {
+  return Boolean(getSupabaseUrl() && getSupabasePublishableKey());
 }
 
 export async function createClient() {

@@ -2,17 +2,25 @@ import { NextResponse } from "next/server";
 import { getApiAuthContext } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
 import type { CompilerLanguage } from "@/lib/compiler/execute";
+import {
+  type CompilerTestCaseSpec,
+  normalizeCompilerLanguage,
+  parseCodingTestCases,
+  resolveCourseCompilerLanguage,
+} from "@/lib/compiler/languages";
 
 export interface PracticeDrill {
   id: string;
   title: string;
   language: CompilerLanguage;
+  lockedLanguage?: CompilerLanguage | null;
   difficulty: "easy" | "medium" | "hard";
   courseCode: string;
   prompt: string;
   starterCode: string;
   sampleStdin?: string;
   expectedOutput?: string;
+  testCases?: CompilerTestCaseSpec[];
 }
 
 const STARTER_DRILLS: PracticeDrill[] = [
@@ -169,7 +177,9 @@ export async function GET() {
   const supabase = await createClient();
   const { data: bankQuestions } = await supabase
     .from("questions")
-    .select("id, question_text, question_type, difficulty, code_language, code_snippet, courses(code)")
+    .select(
+      "id, question_text, question_type, difficulty, code_language, code_snippet, accepted_answers, courses(code, title)"
+    )
     .in("question_type", ["coding", "sql"])
     .eq("status", "published")
     .is("deleted_at", null)
@@ -177,19 +187,28 @@ export async function GET() {
     .limit(20);
 
   const bankDrills: PracticeDrill[] = (bankQuestions ?? []).map((q) => {
-    const crs = q.courses as unknown as { code: string } | null;
-    const lang = inferLanguageFromQuestion(
-      `${q.code_language || ""} ${q.question_text}`,
-      q.question_type
-    );
+    const crs = q.courses as unknown as { code: string; title: string } | null;
+    const courseLocked = resolveCourseCompilerLanguage(crs);
+    const explicitLang = normalizeCompilerLanguage(q.code_language);
+    const lang =
+      q.question_type === "sql"
+        ? "sql"
+        : courseLocked ||
+          explicitLang ||
+          inferLanguageFromQuestion(`${q.code_language || ""} ${q.question_text}`, q.question_type);
+    const cases = parseCodingTestCases(q.accepted_answers);
     return {
       id: q.id,
       title: q.question_text.split(/\r?\n/)[0].slice(0, 75),
       language: lang,
+      lockedLanguage: q.question_type === "sql" ? "sql" : courseLocked || explicitLang,
       difficulty: (q.difficulty as "easy" | "medium" | "hard") || "medium",
       courseCode: crs?.code || "BANK",
       prompt: q.question_text,
       starterCode: q.code_snippet || defaultTemplateFor(lang),
+      sampleStdin: cases[0]?.stdin,
+      expectedOutput: cases[0]?.expectedOutput,
+      testCases: cases,
     };
   });
 

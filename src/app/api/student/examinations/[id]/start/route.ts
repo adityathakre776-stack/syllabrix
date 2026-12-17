@@ -4,6 +4,12 @@ import { getApiAuthContext } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient, hasAdminSecretKey } from "@/lib/supabase/admin";
 import { deterministicShuffle } from "@/lib/grading/evaluate";
+import {
+  inferStudioLanguage,
+  normalizeCompilerLanguage,
+  parseCodingTestCases,
+  resolveCourseCompilerLanguage,
+} from "@/lib/compiler/languages";
 
 export async function POST(
   _request: Request,
@@ -23,7 +29,7 @@ export async function POST(
   // Verify student has authorized access via RLS
   const { data: exam } = await userClient
     .from("examinations")
-    .select("*")
+    .select("*, courses(code, title)")
     .eq("id", examId)
     .is("deleted_at", null)
     .single();
@@ -77,10 +83,13 @@ export async function POST(
   const { data: examQuestions } = await admin
     .from("examination_questions")
     .select(
-      "order_index, marks_override, questions!inner(id, question_text, question_type, difficulty, image_url, code_snippet, code_language, marks, negative_marks, question_options(id, option_label, option_text, image_url, order_index))"
+      "order_index, marks_override, questions!inner(id, question_text, question_type, difficulty, image_url, code_snippet, code_language, accepted_answers, marks, negative_marks, question_options(id, option_label, option_text, image_url, order_index))"
     )
     .eq("examination_id", examId)
     .order("order_index", { ascending: true });
+
+  const examCourse = (exam as { courses?: { code?: string; title?: string } | null }).courses ?? null;
+  const courseCompilerLanguage = resolveCourseCompilerLanguage(examCourse);
 
   const rawQuestions = (examQuestions ?? []).map((eq) => {
     const q = eq.questions as unknown as {
@@ -91,6 +100,7 @@ export async function POST(
       image_url: string | null;
       code_snippet: string | null;
       code_language: string | null;
+      accepted_answers: unknown;
       marks: number;
       negative_marks: number;
       question_options: Array<{
@@ -130,13 +140,15 @@ export async function POST(
     const durationDeadline = new Date(now.getTime() + exam.duration_minutes * 60_000);
     const expiresAt = durationDeadline < endsAt ? durationDeadline : endsAt;
     const computedTotalMarks = rawQuestions.reduce((s, q) => s + Number(q.marks), 0);
+    const nextAttemptNumber =
+      attempts.reduce((maxNum, a) => Math.max(maxNum, Number(a.attempt_number || 0)), 0) + 1;
 
     const { data: created, error: createErr } = await admin
       .from("examination_attempts")
       .insert({
         examination_id: examId,
         student_id: studentId,
-        attempt_number: attempts.length + 1,
+        attempt_number: nextAttemptNumber,
         question_order: orderedIds,
         option_seed: seed,
         started_at: now.toISOString(),
@@ -148,12 +160,46 @@ export async function POST(
       .single();
 
     if (createErr || !created) {
-      return NextResponse.json(
-        { error: createErr?.message || "Could not initialize attempt." },
-        { status: 500 }
-      );
+      // Recover idempotently if concurrent start requests (e.g. React StrictMode / double-click) raced on unique constraint
+      const isUniqueConflict =
+        createErr?.code === "23505" ||
+        (createErr?.message || "").includes("examination_attempts_unique");
+
+      if (isUniqueConflict) {
+        const { data: reloadedAttempts } = await admin
+          .from("examination_attempts")
+          .select("*")
+          .eq("examination_id", examId)
+          .eq("student_id", studentId)
+          .order("attempt_number", { ascending: false });
+
+        const concurrentActive = (reloadedAttempts ?? []).find(
+          (a) => a.status === "in_progress"
+        );
+        if (concurrentActive) {
+          if (new Date(concurrentActive.expires_at) <= now) {
+            return NextResponse.json(
+              {
+                error:
+                  "Your active attempt timer expired. Please submit or view your attempt status.",
+                expiredAttemptId: concurrentActive.id,
+              },
+              { status: 409 }
+            );
+          }
+          activeAttempt = concurrentActive;
+        }
+      }
+
+      if (!activeAttempt) {
+        return NextResponse.json(
+          { error: createErr?.message || "Could not initialize attempt." },
+          { status: 500 }
+        );
+      }
+    } else {
+      activeAttempt = created;
     }
-    activeAttempt = created;
   }
 
   // Load saved responses for this attempt
@@ -176,6 +222,22 @@ export async function POST(
       ? deterministicShuffle(sortedOpts, `${activeAttempt.option_seed || activeAttempt.id}:${q.id}`)
       : sortedOpts;
 
+    const isCodeOrSql = q.question_type === "coding" || q.question_type === "sql";
+    const explicitQLang = normalizeCompilerLanguage(q.code_language);
+    const lockedLanguage = isCodeOrSql
+      ? q.question_type === "sql"
+        ? "sql"
+        : courseCompilerLanguage || explicitQLang || null
+      : courseCompilerLanguage;
+
+    const resolvedLanguage = isCodeOrSql
+      ? q.question_type === "sql"
+        ? "sql"
+        : lockedLanguage || inferStudioLanguage(q.question_text, "c")
+      : courseCompilerLanguage;
+
+    const sampleTestCases = isCodeOrSql ? parseCodingTestCases(q.accepted_answers) : [];
+
     return {
       id: q.id,
       questionText: q.question_text,
@@ -183,7 +245,9 @@ export async function POST(
       difficulty: q.difficulty,
       imageUrl: q.image_url,
       codeSnippet: q.code_snippet,
-      codeLanguage: q.code_language,
+      codeLanguage: resolvedLanguage,
+      lockedLanguage,
+      sampleTestCases,
       marks: q.marks,
       negativeMarks: exam.negative_marking_enabled ? q.negative_marks : 0,
       options: finalOpts.map((o, idx) => ({
@@ -201,6 +265,7 @@ export async function POST(
       id: activeAttempt.id,
       examinationId: exam.id,
       title: exam.title,
+      courseCompilerLanguage,
       instructions: exam.instructions,
       negativeMarkingEnabled: exam.negative_marking_enabled,
       startedAt: activeAttempt.started_at,

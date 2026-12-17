@@ -7,6 +7,7 @@ import {
   CodeCompilerStudio,
   type StudioLanguage,
 } from "@/components/compiler/code-compiler-studio";
+import type { CompilerTestCaseSpec } from "@/lib/compiler/languages";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -14,12 +15,14 @@ interface PracticeDrill {
   id: string;
   title: string;
   language: StudioLanguage;
+  lockedLanguage?: StudioLanguage | null;
   difficulty: "easy" | "medium" | "hard";
   courseCode: string;
   prompt: string;
   starterCode: string;
   sampleStdin?: string;
   expectedOutput?: string;
+  testCases?: CompilerTestCaseSpec[];
 }
 
 const VALID_LANGS = new Set<StudioLanguage>([
@@ -189,8 +192,10 @@ export default function StudentCompilerLabPage() {
         value={editorCode}
         onChange={setEditorCode}
         initialLanguage={editorLang}
+        lockedLanguage={selectedDrill?.lockedLanguage || null}
         initialStdin={editorStdin}
         initialExpectedOutput={editorExpected}
+        initialTestCases={selectedDrill?.testCases}
         allowAiDebug={true}
       />
     </div>

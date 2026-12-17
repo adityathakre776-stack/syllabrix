@@ -35,7 +35,18 @@ const questionSchema = z.object({
   marks: z.number().positive().max(200).default(1),
   negativeMarks: z.number().min(0).max(50).default(0),
   correctAnswer: z.string().max(10000).optional().nullable(),
-  acceptedAnswers: z.array(z.string()).optional(),
+  acceptedAnswers: z
+    .array(
+      z.union([
+        z.string(),
+        z.object({
+          name: z.string().max(80).optional(),
+          stdin: z.string().max(4000).default(""),
+          expectedOutput: z.string().max(4000).default(""),
+        }),
+      ])
+    )
+    .optional(),
   explanation: z.string().max(10000).optional().nullable(),
   referenceMaterial: z.string().max(2000).optional().nullable(),
   language: z.string().max(40).default("English"),
